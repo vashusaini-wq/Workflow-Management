@@ -40,6 +40,15 @@ public class Issue {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    @Column(name = "external_github_url", length = 500)
+    private String externalGithubUrl;
+
+    @Column(name = "external_jira_key", length = 50)
+    private String externalJiraKey;
+
+    @Column(name = "external_confluence_page_id", length = 100)
+    private String externalConfluencePageId;
+
     @PrePersist
     void onCreate() {
         Instant now = Instant.now();
@@ -118,5 +127,29 @@ public class Issue {
 
     public Instant getUpdatedAt() {
         return updatedAt;
+    }
+
+    public String getExternalGithubUrl() {
+        return externalGithubUrl;
+    }
+
+    public void setExternalGithubUrl(String externalGithubUrl) {
+        this.externalGithubUrl = externalGithubUrl;
+    }
+
+    public String getExternalJiraKey() {
+        return externalJiraKey;
+    }
+
+    public void setExternalJiraKey(String externalJiraKey) {
+        this.externalJiraKey = externalJiraKey;
+    }
+
+    public String getExternalConfluencePageId() {
+        return externalConfluencePageId;
+    }
+
+    public void setExternalConfluencePageId(String externalConfluencePageId) {
+        this.externalConfluencePageId = externalConfluencePageId;
     }
 }

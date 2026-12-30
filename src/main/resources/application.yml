@@ -26,6 +26,36 @@ workflow-management:
     # Status key an issue moves to if the agent run fails (API error, no key, etc).
     blocked-status-key: blocked
 
+  web:
+    # Origin the Next.js frontend is served from (CORS).
+    allowed-origin: ${FRONTEND_ORIGIN:http://localhost:3000}
+
+  integrations:
+    # GitHub is a native integration: real REST calls against api.github.com.
+    github:
+      token: ${GITHUB_TOKEN:}
+      webhook-secret: ${GITHUB_WEBHOOK_SECRET:}
+      intake-status-key: backlog
+      default-project-id: ${GITHUB_INTAKE_PROJECT_ID:}
+      default-workflow-id: ${GITHUB_INTAKE_WORKFLOW_ID:}
+
+    # Jira and Confluence are connected apps: scoped tool access, not a
+    # standing bidirectional sync. See README for the one-way-each shape.
+    jira:
+      base-url: ${JIRA_BASE_URL:}
+      email: ${JIRA_EMAIL:}
+      api-token: ${JIRA_API_TOKEN:}
+      project-key: ${JIRA_PROJECT_KEY:}
+      intake-status-key: backlog
+      default-project-id: ${JIRA_INTAKE_PROJECT_ID:}
+      default-workflow-id: ${JIRA_INTAKE_WORKFLOW_ID:}
+
+    confluence:
+      base-url: ${CONFLUENCE_BASE_URL:}
+      email: ${CONFLUENCE_EMAIL:}
+      api-token: ${CONFLUENCE_API_TOKEN:}
+      default-page-id: ${CONFLUENCE_DEFAULT_PAGE_ID:}
+
 logging:
   level:
     ai.workflowmanagement: INFO

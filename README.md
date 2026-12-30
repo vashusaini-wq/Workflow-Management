@@ -1,21 +1,22 @@
 # Workflow Management
 
-A Spring Boot + PostgreSQL implementation of an agentic collaboration
+A Spring Boot + PostgreSQL backend, a Next.js board frontend, and real
+GitHub/Jira/Confluence connectors implementing an agentic collaboration
 workspace's core workflow engine: projects, a status library, workflows
 (ordered status columns with rejection paths), issues assignable to a
 member, an agent, or a squad, and **Claude as the execution engine** for
 agent-assigned issues.
 
-This is a from-scratch Java implementation of the workflow design
-described in the project's design doc — it does not reuse or copy any
-Multica source code.
+This is a from-scratch Java/TypeScript implementation of the workflow
+design described in the project's design doc — it does not reuse or copy
+any Multica source code.
 
 ## How it works
 
 1. An issue is assigned `assigneeType: AGENT` and moved into an auto-start
    status (`todo` or `in_progress`).
-2. `IssueService` detects this and hands the issue to
-   `ClaudeAgentExecutionService`, which runs asynchronously.
+2. `IssueService` publishes an event once that transition commits;
+   `ClaudeAgentExecutionService` picks it up and runs asynchronously.
 3. The service builds a prompt from the issue's title/description and its
    project's context, calls the Anthropic Messages API, and records the
    result in `execution_log`.
@@ -29,12 +30,25 @@ issue on a question only a human can answer.
 ## Running locally
 
 ```bash
-createdb workflow_management   # or point DATABASE_URL at an existing instance
+# Backend + Postgres
+docker compose up -d postgres   # or point DATABASE_URL at an existing instance
 export ANTHROPIC_API_KEY=sk-ant-...   # omit to run with agent execution disabled
 ./mvnw spring-boot:run
+
+# Frontend (separate terminal)
+cd web
+npm install
+cp .env.example .env.local   # NEXT_PUBLIC_API_BASE_URL=http://localhost:8080
+npm run dev
 ```
 
-Environment variables (all optional, see `application.yml` for defaults):
+Open http://localhost:3000, create a project, and create an issue. Visit
+the project's board at `/projects/{id}` to see it move through the
+workflow.
+
+### Backend environment variables
+
+All optional — see `application.yml` for every default.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -43,9 +57,16 @@ Environment variables (all optional, see `application.yml` for defaults):
 | `ANTHROPIC_API_KEY` | (empty) | Enables agent execution when set |
 | `ANTHROPIC_MODEL` | `claude-sonnet-4-5` | Model used for agent runs |
 | `PORT` | `8080` | HTTP port |
+| `FRONTEND_ORIGIN` | `http://localhost:3000` | Allowed CORS origin for the Next.js app |
 
 Flyway seeds the status library, a default project, and a default
 workflow on first boot (`V2__seed_statuses_and_default_workflow.sql`).
+
+### Frontend environment variables (`web/.env.local`)
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8080` | Backend base URL. Baked in at build time — rebuild after changing it for a production build. |
 
 ## API
 
@@ -58,6 +79,11 @@ workflow on first boot (`V2__seed_statuses_and_default_workflow.sql`).
 | `GET/POST` | `/api/issues` | List / create issues |
 | `POST` | `/api/issues/{id}/transition` | Move an issue to another status in its workflow |
 | `GET` | `/api/issues/{id}/executions` | Claude's execution log for the issue |
+| `POST` | `/api/issues/{id}/sync/github` | Push the issue to its project's GitHub repo as an issue |
+| `POST` | `/api/issues/{id}/sync/jira` | Push the issue to Jira (create or update the linked ticket) |
+| `POST` | `/api/issues/{id}/sync/confluence` | Append the issue's latest execution summary to a Confluence page |
+| `POST` | `/api/integrations/github/webhook` | Inbound: a GitHub `issues` "opened" event mirrors onto the board |
+| `POST` | `/api/integrations/jira/webhook` | Inbound: a Jira `jira:issue_created` event mirrors onto the board |
 
 ### Example: create and run an agent-assigned issue
 
@@ -73,12 +99,44 @@ curl -s -X POST localhost:8080/api/issues \
 ```
 
 The issue moves to `in_review` (or `blocked`) once Claude's run finishes —
-check `/api/issues/{id}/executions` for the transcript.
+check `/api/issues/{id}/executions` for the transcript, or watch it happen
+live on the board (it polls every 4s).
+
+## GitHub, Jira, and Confluence
+
+Matching the design doc's own distinction: **GitHub is native** (real REST
+calls against `api.github.com`), **Jira and Confluence are connected
+apps** (scoped API access you trigger deliberately, not a standing
+bidirectional sync).
+
+| Direction | GitHub | Jira | Confluence |
+| --- | --- | --- | --- |
+| Inbound (webhook → board issue) | `issues` event, action `opened`, matched to a project by its `repoUrl` | `jira:issue_created`, filed under a configured intake project/workflow | — (no natural "ticket" to mirror) |
+| Outbound (board issue → external) | `POST /api/issues/{id}/sync/github` creates/updates a GitHub issue | `POST /api/issues/{id}/sync/jira` creates/updates a Jira ticket | `POST /api/issues/{id}/sync/confluence` appends a comment with the latest execution summary |
+
+Nothing syncs automatically after the first push — keeping Jira or
+Confluence in step is a deliberate action (call the sync endpoint again),
+exactly the tradeoff called out in the design doc: Multica-style platforms
+give you the wiring, not an invisible, always-on sync.
+
+### Integration environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `GITHUB_TOKEN` | PAT with `repo` scope. Blank disables the GitHub connector entirely. |
+| `GITHUB_WEBHOOK_SECRET` | Verifies `X-Hub-Signature-256`. Blank skips verification (fine for local testing only). |
+| `GITHUB_INTAKE_PROJECT_ID` / `GITHUB_INTAKE_WORKFLOW_ID` | Fallback board project/workflow when a webhook's repo doesn't match any project's `repoUrl`. |
+| `JIRA_BASE_URL` / `JIRA_EMAIL` / `JIRA_API_TOKEN` / `JIRA_PROJECT_KEY` | Jira Cloud REST API v3 credentials and the project tickets are created under. |
+| `JIRA_INTAKE_PROJECT_ID` / `JIRA_INTAKE_WORKFLOW_ID` | Board project/workflow Jira webhook intake files new issues under (required for inbound Jira). |
+| `CONFLUENCE_BASE_URL` / `CONFLUENCE_EMAIL` / `CONFLUENCE_API_TOKEN` | Confluence Cloud REST API credentials. |
+| `CONFLUENCE_DEFAULT_PAGE_ID` | Page comments land on when an issue has no page of its own. |
+
+Any connector left unconfigured responds with `{"status":"disabled","detail":"..."}` on its sync endpoint instead of failing — the board works fully without any of these set.
 
 ## Design doc
 
 See the accompanying workflow design doc for how this maps onto the
 original "Agentic Collaboration Workspace & Workflow Management Platform"
 brief: status library, workflow stages, squads (not yet implemented here —
-this is the core engine), autopilots, and GitHub/Jira/Confluence
-integration tradeoffs.
+this is the core engine, plus Claude execution and GitHub/Jira/Confluence),
+and autopilots.

@@ -3,7 +3,11 @@ package ai.workflowmanagement.web;
 import ai.workflowmanagement.dto.ExecutionLogDtos;
 import ai.workflowmanagement.dto.IssueDtos;
 import ai.workflowmanagement.repository.ExecutionLogRepository;
+import ai.workflowmanagement.service.ConfluenceIntegrationService;
+import ai.workflowmanagement.service.GithubIntegrationService;
+import ai.workflowmanagement.service.IntegrationSyncResult;
 import ai.workflowmanagement.service.IssueService;
+import ai.workflowmanagement.service.JiraIntegrationService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -17,10 +21,19 @@ public class IssueController {
 
     private final IssueService issueService;
     private final ExecutionLogRepository executionLogRepository;
+    private final GithubIntegrationService githubIntegrationService;
+    private final JiraIntegrationService jiraIntegrationService;
+    private final ConfluenceIntegrationService confluenceIntegrationService;
 
-    public IssueController(IssueService issueService, ExecutionLogRepository executionLogRepository) {
+    public IssueController(IssueService issueService, ExecutionLogRepository executionLogRepository,
+                            GithubIntegrationService githubIntegrationService,
+                            JiraIntegrationService jiraIntegrationService,
+                            ConfluenceIntegrationService confluenceIntegrationService) {
         this.issueService = issueService;
         this.executionLogRepository = executionLogRepository;
+        this.githubIntegrationService = githubIntegrationService;
+        this.jiraIntegrationService = jiraIntegrationService;
+        this.confluenceIntegrationService = confluenceIntegrationService;
     }
 
     @GetMapping
@@ -51,5 +64,20 @@ public class IssueController {
     public List<ExecutionLogDtos.Response> executions(@PathVariable UUID id) {
         return executionLogRepository.findByIssueIdOrderByCreatedAtDesc(id).stream()
                 .map(ExecutionLogDtos.Response::from).toList();
+    }
+
+    @PostMapping("/{id}/sync/github")
+    public IntegrationSyncResult syncGithub(@PathVariable UUID id) {
+        return githubIntegrationService.push(id);
+    }
+
+    @PostMapping("/{id}/sync/jira")
+    public IntegrationSyncResult syncJira(@PathVariable UUID id) {
+        return jiraIntegrationService.push(id);
+    }
+
+    @PostMapping("/{id}/sync/confluence")
+    public IntegrationSyncResult syncConfluence(@PathVariable UUID id) {
+        return confluenceIntegrationService.appendIssueSummary(id);
     }
 }

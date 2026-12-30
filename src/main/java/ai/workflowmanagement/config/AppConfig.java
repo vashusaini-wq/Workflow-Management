@@ -6,7 +6,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.web.client.RestClient;
 
 @Configuration
-@EnableConfigurationProperties(AgentProperties.class)
+@EnableConfigurationProperties({AgentProperties.class, GithubProperties.class, JiraProperties.class, ConfluenceProperties.class})
 public class AppConfig {
 
     @Bean
