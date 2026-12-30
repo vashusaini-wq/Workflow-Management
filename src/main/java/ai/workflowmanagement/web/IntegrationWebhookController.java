@@ -1,6 +1,7 @@
 package ai.workflowmanagement.web;
 
 import ai.workflowmanagement.config.GithubProperties;
+import ai.workflowmanagement.config.JiraProperties;
 import ai.workflowmanagement.domain.Issue;
 import ai.workflowmanagement.service.GithubIntegrationService;
 import ai.workflowmanagement.service.JiraIntegrationService;
@@ -14,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -28,15 +30,18 @@ public class IntegrationWebhookController {
     private final GithubIntegrationService githubIntegrationService;
     private final JiraIntegrationService jiraIntegrationService;
     private final GithubProperties githubProperties;
+    private final JiraProperties jiraProperties;
     private final ObjectMapper objectMapper;
 
     public IntegrationWebhookController(GithubIntegrationService githubIntegrationService,
                                          JiraIntegrationService jiraIntegrationService,
                                          GithubProperties githubProperties,
+                                         JiraProperties jiraProperties,
                                          ObjectMapper objectMapper) {
         this.githubIntegrationService = githubIntegrationService;
         this.jiraIntegrationService = jiraIntegrationService;
         this.githubProperties = githubProperties;
+        this.jiraProperties = jiraProperties;
         this.objectMapper = objectMapper;
     }
 
@@ -77,22 +82,52 @@ public class IntegrationWebhookController {
     public ResponseEntity<Map<String, Object>> jiraWebhook(@RequestBody String rawBody) {
         Map<?, ?> payload = parseJson(rawBody);
         String webhookEvent = String.valueOf(payload.get("webhookEvent"));
-        if (!"jira:issue_created".equals(webhookEvent)) {
-            return ResponseEntity.ok(Map.of("status", "ignored", "reason", "not jira:issue_created"));
-        }
 
         @SuppressWarnings("unchecked")
         Map<String, Object> issuePayload = (Map<String, Object>) payload.get("issue");
         @SuppressWarnings("unchecked")
         Map<String, Object> fields = (Map<String, Object>) issuePayload.get("fields");
-        Issue created = jiraIntegrationService.handleIssueCreated(
-                String.valueOf(issuePayload.get("key")),
-                String.valueOf(fields.get("summary")),
-                String.valueOf(fields.getOrDefault("description", "")));
+        String jiraKey = String.valueOf(issuePayload.get("key"));
+        String summary = String.valueOf(fields.get("summary"));
+        String description = String.valueOf(fields.getOrDefault("description", ""));
 
-        return ResponseEntity.ok(created == null
-                ? Map.of("status", "already-mirrored")
-                : Map.of("status", "created", "issueId", created.getId()));
+        if ("jira:issue_created".equals(webhookEvent)) {
+            Issue created = jiraIntegrationService.handleIssueCreated(jiraKey, summary, description);
+            return ResponseEntity.ok(created == null
+                    ? Map.of("status", "already-mirrored")
+                    : Map.of("status", "created", "issueId", created.getId()));
+        }
+
+        if ("jira:issue_updated".equals(webhookEvent) && movedToTodo(payload)) {
+            Issue issue = jiraIntegrationService.handleStatusChangedToTodo(jiraKey, summary, description);
+            return ResponseEntity.ok(issue == null
+                    ? Map.of("status", "ignored", "reason", "issue already past its not-yet-started status")
+                    : Map.of("status", "picked-up", "issueId", issue.getId()));
+        }
+
+        return ResponseEntity.ok(Map.of("status", "ignored", "reason", "not a handled Jira event/transition"));
+    }
+
+    /** True when the webhook's changelog shows the "status" field moving to the configured To Do name. */
+    private boolean movedToTodo(Map<?, ?> payload) {
+        Object changelogObj = payload.get("changelog");
+        if (!(changelogObj instanceof Map<?, ?> changelog)) {
+            return false;
+        }
+        Object itemsObj = changelog.get("items");
+        if (!(itemsObj instanceof List<?> items)) {
+            return false;
+        }
+        for (Object itemObj : items) {
+            if (!(itemObj instanceof Map<?, ?> item)) {
+                continue;
+            }
+            if ("status".equals(item.get("field"))
+                    && jiraProperties.getTodoStatusName().equalsIgnoreCase(String.valueOf(item.get("toString")))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean signatureValid(String rawBody, String signatureHeader) {

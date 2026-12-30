@@ -22,6 +22,14 @@ public class JiraProperties {
     private String defaultProjectId = "";
     private String defaultWorkflowId = "";
 
+    /**
+     * The Jira status name (exact, as configured in the Jira workflow -
+     * typically "To Do") that triggers Claude to pick the story up. Only a
+     * transition INTO this status starts a run; issue creation alone does
+     * not.
+     */
+    private String todoStatusName = "To Do";
+
     public String getBaseUrl() {
         return baseUrl;
     }
@@ -82,5 +90,13 @@ public class JiraProperties {
 
     public void setDefaultWorkflowId(String defaultWorkflowId) {
         this.defaultWorkflowId = defaultWorkflowId;
+    }
+
+    public String getTodoStatusName() {
+        return todoStatusName;
+    }
+
+    public void setTodoStatusName(String todoStatusName) {
+        this.todoStatusName = todoStatusName;
     }
 }

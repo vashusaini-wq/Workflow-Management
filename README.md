@@ -13,8 +13,19 @@ any Multica source code.
 
 ## How it works
 
+**Jira is the primary trigger**, not this app's own board: a story's own
+Jira workflow decides when work starts. When a Jira issue transitions to
+the status configured as "To Do" (`JIRA_TODO_STATUS_NAME`, default `"To
+Do"`), the Jira webhook assigns the mirrored board issue to the agent and
+moves it into `todo` — or, if Jira never told us about the issue before,
+creates it directly in `todo` with an agent assignee. Either way that's
+the same `AssigneeType.AGENT` + auto-start-status condition the board API
+itself uses, so:
+
 1. An issue is assigned `assigneeType: AGENT` and moved into an auto-start
-   status (`todo` or `in_progress`).
+   status (`todo` or `in_progress`) — via the Jira "To Do" webhook, or
+   directly through the REST API/board for issues that don't come from
+   Jira.
 2. `IssueService` publishes an event once that transition commits;
    `ClaudeAgentExecutionService` picks it up and runs asynchronously.
 3. The service builds a prompt from the issue's title/description and its
@@ -25,7 +36,10 @@ any Multica source code.
 
 Statuses that are flagged `parksAgent = true` (`backlog`, `needs_decision`)
 never trigger a run — they're explicitly for queuing work or parking an
-issue on a question only a human can answer.
+issue on a question only a human can answer. The Next.js board and REST
+API still work and are useful for inspecting runs and execution logs, but
+they're a secondary view now — the intended entry point is Jira's own
+"To Do" column.
 
 ## Running locally
 
@@ -83,7 +97,7 @@ workflow on first boot (`V2__seed_statuses_and_default_workflow.sql`).
 | `POST` | `/api/issues/{id}/sync/jira` | Push the issue to Jira (create or update the linked ticket) |
 | `POST` | `/api/issues/{id}/sync/confluence` | Append the issue's latest execution summary to a Confluence page |
 | `POST` | `/api/integrations/github/webhook` | Inbound: a GitHub `issues` "opened" event mirrors onto the board |
-| `POST` | `/api/integrations/jira/webhook` | Inbound: a Jira `jira:issue_created` event mirrors onto the board |
+| `POST` | `/api/integrations/jira/webhook` | Inbound: `jira:issue_created` mirrors a new ticket onto the board; `jira:issue_updated` whose changelog shows a move to the configured "To Do" status assigns the agent and auto-starts the run (see below) |
 
 ### Example: create and run an agent-assigned issue
 
@@ -111,13 +125,31 @@ bidirectional sync).
 
 | Direction | GitHub | Jira | Confluence |
 | --- | --- | --- | --- |
-| Inbound (webhook → board issue) | `issues` event, action `opened`, matched to a project by its `repoUrl` | `jira:issue_created`, filed under a configured intake project/workflow | — (no natural "ticket" to mirror) |
+| Inbound (webhook → board issue) | `issues` event, action `opened`, matched to a project by its `repoUrl` | `jira:issue_created` files a new board issue under a configured intake project/workflow; `jira:issue_updated` moving to "To Do" assigns the agent and starts the run (creating the board issue first if Jira never told us about it) | — (no natural "ticket" to mirror) |
 | Outbound (board issue → external) | `POST /api/issues/{id}/sync/github` creates/updates a GitHub issue | `POST /api/issues/{id}/sync/jira` creates/updates a Jira ticket | `POST /api/issues/{id}/sync/confluence` appends a comment with the latest execution summary |
 
-Nothing syncs automatically after the first push — keeping Jira or
-Confluence in step is a deliberate action (call the sync endpoint again),
-exactly the tradeoff called out in the design doc: Multica-style platforms
-give you the wiring, not an invisible, always-on sync.
+Nothing syncs automatically after the first push, and the "To Do" trigger
+is the one deliberate exception: it is the orchestrator's pickup signal,
+by design, while every other field stays one-way until you call a sync
+endpoint again — exactly the tradeoff called out in the design doc:
+Multica-style platforms give you the wiring, not an invisible, always-on
+sync.
+
+### Wiring up the Jira "To Do" trigger
+
+1. Set `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT_KEY`.
+2. Set `JIRA_INTAKE_PROJECT_ID` / `JIRA_INTAKE_WORKFLOW_ID` to the board
+   project/workflow new Jira-originated issues should land in.
+3. Set `JIRA_TODO_STATUS_NAME` if your workflow's "To Do"-equivalent
+   status isn't named exactly `To Do`.
+4. In Jira, add a webhook (Settings → System → Webhooks) for the "Issue
+   updated" event, pointed at `POST /api/integrations/jira/webhook`. Jira
+   includes the `changelog` the handler needs automatically.
+5. Move a story to "To Do" in Jira — the mirrored board issue (or a new
+   one, if this is Jira's first mention of it) is assigned to Claude and
+   starts running. A later move back through "To Do" is ignored once the
+   issue is already past its not-yet-started status, so redelivered or
+   late webhooks can't restart a run that's already in flight.
 
 ### Integration environment variables
 
@@ -128,6 +160,7 @@ give you the wiring, not an invisible, always-on sync.
 | `GITHUB_INTAKE_PROJECT_ID` / `GITHUB_INTAKE_WORKFLOW_ID` | Fallback board project/workflow when a webhook's repo doesn't match any project's `repoUrl`. |
 | `JIRA_BASE_URL` / `JIRA_EMAIL` / `JIRA_API_TOKEN` / `JIRA_PROJECT_KEY` | Jira Cloud REST API v3 credentials and the project tickets are created under. |
 | `JIRA_INTAKE_PROJECT_ID` / `JIRA_INTAKE_WORKFLOW_ID` | Board project/workflow Jira webhook intake files new issues under (required for inbound Jira). |
+| `JIRA_TODO_STATUS_NAME` | Exact Jira status name (default `To Do`) whose changelog transition triggers Claude pickup. |
 | `CONFLUENCE_BASE_URL` / `CONFLUENCE_EMAIL` / `CONFLUENCE_API_TOKEN` | Confluence Cloud REST API credentials. |
 | `CONFLUENCE_DEFAULT_PAGE_ID` | Page comments land on when an issue has no page of its own. |
 

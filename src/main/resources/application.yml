@@ -49,6 +49,8 @@ workflow-management:
       intake-status-key: backlog
       default-project-id: ${JIRA_INTAKE_PROJECT_ID:}
       default-workflow-id: ${JIRA_INTAKE_WORKFLOW_ID:}
+      # Jira status name whose webhook transition triggers Claude pickup.
+      todo-status-name: ${JIRA_TODO_STATUS_NAME:To Do}
 
     confluence:
       base-url: ${CONFLUENCE_BASE_URL:}

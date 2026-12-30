@@ -15,6 +15,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -26,6 +28,9 @@ import java.util.UUID;
  */
 @Service
 public class JiraIntegrationService {
+
+    /** Statuses a redelivered/late "moved to To Do" webhook may still safely fast-forward from. */
+    private static final Set<String> NOT_YET_STARTED_STATUS_KEYS = Set.of("backlog", "needs_decision");
 
     private final JiraProperties properties;
     private final IssueRepository issueRepository;
@@ -86,9 +91,7 @@ public class JiraIntegrationService {
     /** Inbound: a Jira "jira:issue_created" webhook mirrors onto the board's configured intake project/workflow. */
     @Transactional
     public Issue handleIssueCreated(String jiraKey, String summary, String description) {
-        boolean alreadyMirrored = issueRepository.findAll().stream()
-                .anyMatch(i -> jiraKey.equals(i.getExternalJiraKey()));
-        if (alreadyMirrored) {
+        if (issueRepository.findByExternalJiraKey(jiraKey).isPresent()) {
             return null;
         }
         if (properties.getDefaultProjectId().isBlank() || properties.getDefaultWorkflowId().isBlank()) {
@@ -105,6 +108,56 @@ public class JiraIntegrationService {
                 summary, description, AssigneeType.MEMBER, "jira-intake");
         created.setExternalJiraKey(jiraKey);
         return issueRepository.save(created);
+    }
+
+    /**
+     * Inbound: a Jira "jira:issue_updated" webhook whose changelog shows the
+     * status moving to the configured "To Do" name is the orchestrator's
+     * pickup signal - Jira's own workflow is the trigger, not this app's
+     * board. An issue already mirrored is handed to the agent by
+     * transitioning it into {@code todo} (only from a not-yet-started
+     * status, so a redelivered or later webhook can't restart a run already
+     * in flight); an issue Jira never told us about yet is created directly
+     * into {@code todo} with an agent assignee.
+     */
+    @Transactional
+    public Issue handleStatusChangedToTodo(String jiraKey, String summary, String description) {
+        IssueStatus todoStatus = issueStatusRepository.findByKey("todo")
+                .orElseThrow(() -> new IllegalStateException("status not found: todo"));
+
+        Optional<Issue> existing = issueRepository.findByExternalJiraKey(jiraKey);
+        if (existing.isEmpty()) {
+            return createDirectlyInTodo(jiraKey, summary, description, todoStatus);
+        }
+
+        Issue issue = existing.get();
+        if (!NOT_YET_STARTED_STATUS_KEYS.contains(currentStatusKey(issue))) {
+            return null;
+        }
+        issue.setAssigneeType(AssigneeType.AGENT);
+        issue.setAssigneeName("claude-agent");
+        issueRepository.save(issue);
+        return issueService.transition(issue.getId(), todoStatus.getId(), "jira-webhook");
+    }
+
+    private Issue createDirectlyInTodo(String jiraKey, String summary, String description, IssueStatus todoStatus) {
+        if (properties.getDefaultProjectId().isBlank() || properties.getDefaultWorkflowId().isBlank()) {
+            throw new IllegalStateException("workflow-management.integrations.jira.default-project-id/"
+                    + "default-workflow-id must be configured for Jira webhook intake");
+        }
+        UUID projectId = UUID.fromString(properties.getDefaultProjectId());
+        UUID workflowId = UUID.fromString(properties.getDefaultWorkflowId());
+
+        Issue created = issueService.create(projectId, workflowId, todoStatus.getId(),
+                summary, description, AssigneeType.AGENT, "claude-agent");
+        created.setExternalJiraKey(jiraKey);
+        return issueRepository.save(created);
+    }
+
+    private String currentStatusKey(Issue issue) {
+        return issueStatusRepository.findById(issue.getStatusId())
+                .orElseThrow(() -> new NoSuchElementException("status not found: " + issue.getStatusId()))
+                .getKey();
     }
 
     private RestClient client() {
