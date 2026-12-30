@@ -1,0 +1,31 @@
+spring:
+  application:
+    name: workflow-management
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/workflow_management}
+    username: ${DATABASE_USERNAME:workflow_management}
+    password: ${DATABASE_PASSWORD:workflow_management}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+
+server:
+  port: ${PORT:8080}
+
+workflow-management:
+  agent:
+    # Claude as the execution engine for AGENT-assigned issues.
+    anthropic-api-key: ${ANTHROPIC_API_KEY:}
+    model: ${ANTHROPIC_MODEL:claude-sonnet-4-5}
+    max-tokens: 2048
+    # Status key an issue moves to once the agent run finishes successfully.
+    review-status-key: in_review
+    # Status key an issue moves to if the agent run fails (API error, no key, etc).
+    blocked-status-key: blocked
+
+logging:
+  level:
+    ai.workflowmanagement: INFO
