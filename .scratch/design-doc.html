@@ -1,0 +1,437 @@
+<title>Jira-triggered agent pipeline</title>
+<meta name="claude:search" content="Technical design document for the Workflow Management repo: a Spring Boot + Postgres workflow engine where a Jira story moving to To Do triggers Claude to execute it automatically. Covers architecture, data model, the Jira/GitHub/Confluence connectors, the status-transition trigger logic, and open gaps. Looks like an engineering RFC with diagrams and tables.">
+<style>
+  :root {
+    /* Layout: a left rail of section numbers/nav anchors a long single-column
+       document; content reads top to bottom like an RFC. */
+    --bg: #f6f4ef;
+    --surface: #ffffff;
+    --surface-sunken: #ece8df;
+    --ink: #1c2521;
+    --ink-soft: #52584f;
+    --line: #d9d4c7;
+    --accent: #b5542c;
+    --accent-ink: #ffffff;
+    --good: #3f6b4a;
+    --warn: #a8791f;
+    --mono-bg: #1c2521;
+    --mono-ink: #e9e4d8;
+    --font-display: "Space Grotesk", "Arial Narrow", sans-serif;
+    --font-body: "Inter", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #151913;
+      --surface: #1d2219;
+      --surface-sunken: #262b20;
+      --ink: #e9e4d8;
+      --ink-soft: #a9a594;
+      --line: #3a4030;
+      --accent: #e08a5f;
+      --accent-ink: #15190f;
+      --good: #7cb48a;
+      --warn: #d9a84a;
+      --mono-bg: #0f1310;
+      --mono-ink: #d8d3c4;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #15191f;
+    --bg: #151913;
+    --surface: #1d2219;
+    --surface-sunken: #262b20;
+    --ink: #e9e4d8;
+    --ink-soft: #a9a594;
+    --line: #3a4030;
+    --accent: #e08a5f;
+    --accent-ink: #15190f;
+    --good: #7cb48a;
+    --warn: #d9a84a;
+    --mono-bg: #0f1310;
+    --mono-ink: #d8d3c4;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.6;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  .page {
+    max-width: 860px;
+    margin: 0 auto;
+    padding-block: 2.5rem 5rem;
+  }
+  h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; letter-spacing: -0.01em; }
+  h1 { font-size: clamp(1.9rem, 5vw, 2.6rem); margin: 0 0 0.4rem; }
+  h2 {
+    font-size: 1.4rem;
+    margin: 3rem 0 1rem;
+    padding-top: 1.1rem;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+  }
+  h2 .num { color: var(--accent); font-variant-numeric: tabular-nums; font-size: 1rem; }
+  h3 { font-size: 1.05rem; margin: 1.6rem 0 0.6rem; }
+  p { color: var(--ink); max-width: 68ch; }
+  p.lede { color: var(--ink-soft); font-size: 1.05rem; max-width: 62ch; }
+  a { color: var(--accent); }
+  .meta-row {
+    display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem;
+    color: var(--ink-soft); font-size: 0.85rem; margin-bottom: 2rem;
+  }
+  .meta-row strong { color: var(--ink); font-weight: 600; }
+
+  .callout {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    border-radius: 6px;
+    padding: 1rem 1.2rem;
+    margin: 1.2rem 0;
+  }
+  .callout p { margin: 0; }
+  .callout .label {
+    font-family: var(--font-mono); font-size: 0.72rem; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--accent); display: block; margin-bottom: 0.4rem;
+  }
+
+  table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.92rem; }
+  .table-wrap { overflow-x: auto; margin: 1rem 0; }
+  .table-wrap table { margin: 0; min-width: 480px; }
+  th, td { text-align: left; padding: 0.5rem 0.7rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-family: var(--font-mono); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-soft); }
+  td code, p code, li code { font-family: var(--font-mono); font-size: 0.85em; background: var(--surface-sunken); padding: 0.1em 0.35em; border-radius: 4px; }
+
+  pre {
+    background: var(--mono-bg); color: var(--mono-ink); font-family: var(--font-mono);
+    font-size: 0.82rem; line-height: 1.55; padding: 1rem 1.1rem; border-radius: 8px;
+    overflow-x: auto; margin: 1rem 0;
+  }
+
+  ul, ol { padding-left: 1.3rem; max-width: 64ch; }
+  li { margin-bottom: 0.35rem; }
+
+  .status-chip {
+    display: inline-flex; align-items: center; gap: 0.4rem;
+    font-family: var(--font-mono); font-size: 0.78rem;
+    padding: 0.15rem 0.55rem; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--surface);
+  }
+  .status-chip.start::before { content: ""; width: 0.5em; height: 0.5em; border-radius: 50%; background: var(--good); }
+  .status-chip.park::before { content: ""; width: 0.5em; height: 0.5em; border-radius: 50%; background: var(--warn); }
+  .status-chip.terminal::before { content: ""; width: 0.5em; height: 0.5em; border-radius: 50%; background: var(--ink-soft); }
+
+  .pillgrid { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1rem 0; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.9rem; margin: 1.2rem 0; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 1rem 1.1rem; min-width: 0; }
+  .card h3 { margin: 0 0 0.4rem; font-size: 0.95rem; }
+  .card p { margin: 0; font-size: 0.88rem; color: var(--ink-soft); }
+  .card .tag { font-family: var(--font-mono); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); }
+
+  .mermaid-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 1rem; margin: 1.2rem 0; }
+
+  footer { margin-top: 4rem; padding-top: 1.2rem; border-top: 1px solid var(--line); color: var(--ink-soft); font-size: 0.82rem; }
+</style>
+
+<div class="page">
+
+  <h1>Jira-triggered agent pipeline</h1>
+  <p class="lede">Design document for the <code>workflow-management</code> repository — a Spring Boot + PostgreSQL workflow engine where moving a Jira story to <strong>To Do</strong> is the signal that starts an autonomous Claude run, with GitHub and Confluence wired in as supporting connectors.</p>
+  <div class="meta-row">
+    <span><strong>Repo:</strong> github.com/vashusaini-wq/Workflow-Management</span>
+    <span><strong>Status:</strong> implemented, commit <code>48faa8d</code></span>
+    <span><strong>Audience:</strong> engineers extending the connectors or the agent loop</span>
+  </div>
+
+  <div class="callout">
+    <span class="label">Framing</span>
+    <p>This system deliberately has no portal of its own to operate from. The board and REST API exist for inspection — watching a run, reading its execution log — but the thing that starts work is Jira's own workflow. A story enters <strong>To Do</strong> in Jira; that transition, not a click in this app, is the trigger.</p>
+  </div>
+
+  <h2><span class="num">01</span> Problem and shape</h2>
+  <p>Teams already run their process in Jira. Any tool that asks them to also triage work in a second board loses — issues get created in one place and worked in another, and the two drift. The brief here was narrower: keep Jira as the single place work gets queued, and make an AI agent a first-class worker that picks up a story the moment a human (or a trigger of their own) marks it ready, without anyone touching this app directly.</p>
+  <p>Concretely, that means:</p>
+  <ul>
+    <li>A story's <strong>status in Jira</strong> is the only required interaction — no separate "assign to agent" step in a second tool.</li>
+    <li>The agent's work is <strong>auditable</strong>: every run is a row in <code>execution_log</code> with the prompt, the model, the output or error, and how long it took.</li>
+    <li>A failed or uncertain run lands somewhere a human will see it (<code>blocked</code>, or <code>in_review</code> on success) — the agent never silently closes a story.</li>
+    <li>GitHub and Confluence are useful, but neither is load-bearing for the trigger path; they're connectors you call, not systems the pipeline depends on.</li>
+  </ul>
+
+  <h2><span class="num">02</span> System map</h2>
+  <p>Four pieces, one direction of command: Jira's webhook is the only thing that starts a run unprompted; everything else is either data the run reads, or a place its result gets pushed on request.</p>
+  <div class="mermaid-wrap">
+
+```mermaid
+flowchart LR
+    subgraph Jira["Jira Cloud"]
+        story["Story\nstatus: To Do"]
+    end
+    subgraph App["workflow-management (Spring Boot)"]
+        webhook["IntegrationWebhookController\n/api/integrations/jira/webhook"]
+        svc["JiraIntegrationService\nhandleStatusChangedToTodo"]
+        issueSvc["IssueService\ntransition → todo"]
+        event["AgentRunRequestedEvent\n(AFTER_COMMIT)"]
+        agent["ClaudeAgentExecutionService\n@Async runAsync"]
+        db[("PostgreSQL\nissue / execution_log")]
+    end
+    subgraph Anthropic["Anthropic"]
+        claude["Messages API\nclaude-sonnet-4-5"]
+    end
+    subgraph Board["Next.js board (secondary view)"]
+        ui["/projects/{id}\npolls every 4s"]
+    end
+
+    story -- "jira:issue_updated\nwebhook" --> webhook
+    webhook --> svc
+    svc --> issueSvc
+    issueSvc -- "assigneeType=AGENT\nstatus=todo" --> db
+    issueSvc -. "publishes" .-> event
+    event -- "after commit" --> agent
+    agent -- "reads issue+project" --> db
+    agent -- "prompt" --> claude
+    claude -- "completion" --> agent
+    agent -- "writes execution_log\ntransitions to in_review/blocked" --> db
+    db -. "polled for display" .-> ui
+```
+
+  </div>
+
+  <h2><span class="num">03</span> The trigger, step by step</h2>
+  <p>This is the part that replaces "click a button on a board." The whole mechanism lives in two files: <code>IntegrationWebhookController.jiraWebhook</code> parses the event and decides whether it's a To Do transition; <code>JiraIntegrationService.handleStatusChangedToTodo</code> decides what the board should do about it.</p>
+
+  <div class="mermaid-wrap">
+
+```mermaid
+sequenceDiagram
+    participant J as Jira
+    participant W as IntegrationWebhookController
+    participant S as JiraIntegrationService
+    participant I as IssueService
+    participant DB as PostgreSQL
+    participant E as AgentRunEventListener
+    participant C as ClaudeAgentExecutionService
+
+    J->>W: POST /jira/webhook\nwebhookEvent=jira:issue_updated\nchangelog.items[].field=status\n...toString="To Do"
+    W->>W: movedToTodo(payload)?
+    alt not a status→To Do change
+        W-->>J: 200 {"status":"ignored"}
+    else moved to To Do
+        W->>S: handleStatusChangedToTodo(jiraKey, summary, description)
+        S->>DB: findByExternalJiraKey(jiraKey)
+        alt issue already mirrored
+            S->>S: currentStatusKey in {backlog, needs_decision}?
+            alt already past that point (redelivery / late webhook)
+                S-->>W: null
+                W-->>J: 200 {"status":"ignored",\n"reason":"already past its not-yet-started status"}
+            else safe to fast-forward
+                S->>DB: set assigneeType=AGENT, assigneeName=claude-agent
+                S->>I: transition(issueId, todoStatusId)
+            end
+        else never seen this key before
+            S->>I: create(project, workflow, todoStatusId,\nAssigneeType.AGENT)
+        end
+        I->>DB: save issue + issue_status_history
+        I->>I: maybeTriggerAgent: assigneeType==AGENT\nand status in {todo, in_progress}?
+        I-->>E: publish AgentRunRequestedEvent (buffered)
+        Note over I,E: transaction commits
+        E->>C: runAsync(issueId) — only after commit
+        W-->>J: 200 {"status":"picked-up","issueId":...}
+        C->>C: build prompt from issue + project
+        C-->>C: call Anthropic Messages API
+        C->>DB: save execution_log,\ntransition to in_review or blocked
+    end
+```
+
+  </div>
+
+  <h3>Why the idempotency check exists</h3>
+  <p>Jira redelivers webhooks, and a story can pass back through "To Do" legitimately (e.g. bounced from a later status by a human). Re-running the agent on either of those would duplicate work or restart something already in flight. The guard is a status check, not a dedupe table: only an issue still sitting in <code>backlog</code> or <code>needs_decision</code> — i.e. a story Jira told us about but that hasn't started — gets fast-forwarded. Anything already at <code>todo</code> or past it is left alone.</p>
+
+  <div class="callout">
+    <span class="label">Bug caught while building this</span>
+    <p>The first version used <code>Optional&lt;Issue&gt;.map(issue -&gt; eligible ? transition(...) : null).orElseGet(createNew)</code>. <code>Optional.map</code> treats a <code>null</code> return as <em>empty</em>, so an already-mirrored-but-ineligible issue fell through to the "create a new one" branch and hit the database's unique constraint on <code>external_jira_key</code>. Fixed by replacing the chain with an explicit <code>if (existing.isEmpty())</code> / early-return — worth flagging because the same shape (map a possibly-ineligible "found" case, fall back on empty) will reintroduce the bug if someone refactors this back to a one-liner.</p>
+  </div>
+
+  <h2><span class="num">04</span> Why the event, not a direct call</h2>
+  <p><code>IssueService.create</code> and <code>transition</code> run inside a Spring <code>@Transactional</code> method. The agent run happens on a separate thread (<code>@Async</code>) with its own database connection. Calling <code>ClaudeAgentExecutionService.runAsync</code> directly from inside the transactional method raced that thread against the still-open transaction — it would sometimes query for an issue row that hadn't committed yet and throw <code>NoSuchElementException</code>.</p>
+  <p>The fix: <code>IssueService</code> publishes an <code>AgentRunRequestedEvent</code> through Spring's <code>ApplicationEventPublisher</code> instead of invoking the execution service. <code>AgentRunEventListener</code> is annotated <code>@TransactionalEventListener(phase = AFTER_COMMIT)</code>, so it only fires once the transaction that created or transitioned the issue has actually committed — by the time the async thread looks, the row is there.</p>
+
+  <div class="table-wrap">
+  <table>
+    <tr><th>Statuses that start a run</th><th>Statuses that never do</th></tr>
+    <tr>
+      <td><span class="status-chip start"></span> <code>todo</code>, <code>in_progress</code> — an explicit allowlist in <code>IssueService.AUTO_START_STATUS_KEYS</code>, not "any non-parking status," so routing an issue into <code>in_review</code> or <code>blocked</code> after a run never re-triggers one.</td>
+      <td><span class="status-chip park"></span> <code>backlog</code>, <code>needs_decision</code> — flagged <code>parks_agent = true</code>: queued work or a question only a human can answer.</td>
+    </tr>
+  </table>
+  </div>
+
+  <h2><span class="num">05</span> Data model</h2>
+  <p>Six tables, no foreign-key cascades, one history table recording every transition for audit.</p>
+  <div class="mermaid-wrap">
+
+```mermaid
+erDiagram
+    PROJECT ||--o{ WORKFLOW : has
+    WORKFLOW ||--o{ WORKFLOW_STEP : orders
+    ISSUE_STATUS ||--o{ WORKFLOW_STEP : "used as"
+    PROJECT ||--o{ ISSUE : contains
+    WORKFLOW ||--o{ ISSUE : "governs"
+    ISSUE_STATUS ||--o{ ISSUE : "current status"
+    ISSUE ||--o{ ISSUE_STATUS_HISTORY : logs
+    ISSUE ||--o{ EXECUTION_LOG : "agent runs"
+
+    PROJECT {
+        uuid id PK
+        string name
+        string repo_url
+    }
+    ISSUE_STATUS {
+        uuid id PK
+        string key UK
+        string category "UNSTARTED|STARTED|DONE|CLOSED"
+        bool parks_agent
+    }
+    WORKFLOW_STEP {
+        uuid workflow_id FK
+        uuid status_id FK
+        int position
+        uuid rejection_target_status_id FK "nullable"
+    }
+    ISSUE {
+        uuid id PK
+        uuid project_id FK
+        uuid workflow_id FK
+        uuid status_id FK
+        string assignee_type "MEMBER|AGENT|SQUAD"
+        string external_jira_key
+        string external_github_url
+        string external_confluence_page_id
+    }
+    ISSUE_STATUS_HISTORY {
+        uuid issue_id FK
+        uuid from_status_id FK
+        uuid to_status_id FK
+        string changed_by
+    }
+    EXECUTION_LOG {
+        uuid issue_id FK
+        string model
+        text prompt
+        text output
+        string status "SUCCESS|FAILURE"
+        bigint duration_ms
+    }
+```
+
+  </div>
+  <p>The three <code>external_*</code> columns on <code>issue</code> are how a board row recognizes "I've seen this external ticket before" — <code>JiraIntegrationService</code> dedupes on <code>external_jira_key</code> via a partial unique index, the same pattern <code>GithubIntegrationService</code> uses for <code>external_github_url</code>.</p>
+
+  <h2><span class="num">06</span> Status lifecycle</h2>
+  <p>The seeded default workflow — eight steps, in order. Rejection from <code>in_review</code> returns to <code>in_progress</code>, which is the one non-linear edge in the migration data.</p>
+  <div class="pillgrid">
+    <span class="status-chip park">backlog</span>
+    <span class="status-chip start">todo</span>
+    <span class="status-chip start">in_progress</span>
+    <span class="status-chip park">needs_decision</span>
+    <span class="status-chip">in_review</span>
+    <span class="status-chip">blocked</span>
+    <span class="status-chip terminal">done</span>
+    <span class="status-chip terminal">cancelled</span>
+  </div>
+  <div class="mermaid-wrap">
+
+```mermaid
+stateDiagram-v2
+    [*] --> backlog
+    backlog --> todo : Jira moves to To Do\n(webhook)
+    todo --> in_progress : agent run starts
+    in_progress --> in_review : run succeeds
+    in_progress --> blocked : run fails
+    in_review --> done : human approves
+    in_review --> in_progress : human rejects
+    blocked --> todo : human clears blocker
+    backlog --> cancelled
+    todo --> cancelled
+```
+
+  </div>
+
+  <h2><span class="num">07</span> Connectors</h2>
+  <p>GitHub is treated as a native integration — plain REST calls against <code>api.github.com</code>. Jira and Confluence are "connected apps" in the sense the original Multica design doc used the term: scoped API access you trigger deliberately, except for the one trigger this document exists to describe.</p>
+  <div class="table-wrap">
+  <table>
+    <tr><th>Connector</th><th>Inbound</th><th>Outbound</th></tr>
+    <tr>
+      <td><strong>GitHub</strong></td>
+      <td><code>issues</code> event, action <code>opened</code> → mirrors onto the board, matched to a project by <code>repo_url</code>. HMAC-verified via <code>X-Hub-Signature-256</code> when a secret is configured.</td>
+      <td><code>POST /api/issues/{id}/sync/github</code> creates or updates a GitHub issue.</td>
+    </tr>
+    <tr>
+      <td><strong>Jira</strong></td>
+      <td><code>jira:issue_created</code> → intake onto a configured default project/workflow.<br><code>jira:issue_updated</code> with a status→To Do changelog entry → agent pickup (this document's subject).</td>
+      <td><code>POST /api/issues/{id}/sync/jira</code> creates or updates a Jira ticket (Atlassian Document Format body).</td>
+    </tr>
+    <tr>
+      <td><strong>Confluence</strong></td>
+      <td>— no natural "ticket" to mirror.</td>
+      <td><code>POST /api/issues/{id}/sync/confluence</code> appends the latest execution summary as a page comment.</td>
+    </tr>
+  </table>
+  </div>
+  <p>Outside the To Do trigger, nothing syncs automatically — pushing to GitHub or Jira, or posting to Confluence, is always a deliberate call to a sync endpoint. That's the same tradeoff the original Multica-mapping design doc called out: real wiring to the tools people already use, not an invisible always-on sync that silently drifts or silently overwrites.</p>
+
+  <h2><span class="num">08</span> The agent run itself</h2>
+  <p><code>ClaudeAgentExecutionService.runAsync</code> is intentionally small: build a prompt from the issue and its project, call the Anthropic Messages API once, record the result, transition the issue. No tool use, no multi-turn loop, no retries — a single completion per run.</p>
+  <div class="cards">
+    <div class="card"><span class="tag">Input</span><h3>Prompt</h3><p>A fixed system preamble plus the project's name/description/repo URL and the issue's title/description, formatted as plain text.</p></div>
+    <div class="card"><span class="tag">Call</span><h3>Anthropic Messages API</h3><p><code>POST https://api.anthropic.com/v1/messages</code>, model from <code>ANTHROPIC_MODEL</code> (default <code>claude-sonnet-4-5</code>), <code>x-api-key</code> + <code>anthropic-version: 2023-06-01</code> headers.</p></div>
+    <div class="card"><span class="tag">Success</span><h3>→ in_review</h3><p>Output saved to <code>execution_log.output</code>, status <code>SUCCESS</code>, issue transitions to the review gate for a human to read.</p></div>
+    <div class="card"><span class="tag">Failure</span><h3>→ blocked</h3><p>Any exception (no API key, network error, empty response) is caught, logged with <code>status=FAILURE</code> and the error message, issue moves to <code>blocked</code>.</p></div>
+  </div>
+  <p>Every run — success or failure — leaves a row in <code>execution_log</code>, visible at <code>GET /api/issues/{id}/executions</code> or on the board's issue detail panel. That log is the audit trail: there is no other record of what the agent was asked to do or what it answered.</p>
+
+  <h2><span class="num">09</span> Configuration</h2>
+  <div class="table-wrap">
+  <table>
+    <tr><th>Variable</th><th>Default</th><th>Purpose</th></tr>
+    <tr><td><code>ANTHROPIC_API_KEY</code></td><td><em>(empty)</em></td><td>Unset = agent execution disabled; every AGENT-assigned issue lands in <code>blocked</code> immediately.</td></tr>
+    <tr><td><code>JIRA_BASE_URL</code> / <code>JIRA_EMAIL</code> / <code>JIRA_API_TOKEN</code></td><td><em>(empty)</em></td><td>Jira Cloud REST v3 credentials, Basic Auth.</td></tr>
+    <tr><td><code>JIRA_TODO_STATUS_NAME</code></td><td><code>To Do</code></td><td>Exact Jira status name the webhook watches for. Must match the workflow's real label, not its category.</td></tr>
+    <tr><td><code>JIRA_INTAKE_PROJECT_ID</code> / <code>JIRA_INTAKE_WORKFLOW_ID</code></td><td><em>(empty)</em></td><td>Board project/workflow a Jira-originated issue is filed under when this app has never seen it before. Required for inbound Jira of any kind.</td></tr>
+    <tr><td><code>GITHUB_TOKEN</code> / <code>GITHUB_WEBHOOK_SECRET</code></td><td><em>(empty)</em></td><td>PAT with <code>repo</code> scope; webhook signature secret (verification skipped if blank).</td></tr>
+    <tr><td><code>CONFLUENCE_BASE_URL</code> / <code>CONFLUENCE_EMAIL</code> / <code>CONFLUENCE_API_TOKEN</code></td><td><em>(empty)</em></td><td>Confluence Cloud REST credentials.</td></tr>
+  </table>
+  </div>
+  <p>Every connector responds <code>{"status":"disabled", ...}</code> on its sync endpoint when unconfigured instead of failing — the board and the Jira trigger both work with zero integration credentials set, which is how this was developed and verified locally.</p>
+
+  <h3>Wiring the Jira webhook</h3>
+  <pre>Jira → Settings → System → Webhooks → add webhook
+  URL:    https://&lt;your-host&gt;/api/integrations/jira/webhook
+  Events: Issue → updated
+  (Jira includes the changelog automatically; no JQL filter required,
+   the handler itself ignores anything that isn't a status→To Do change)</pre>
+
+  <h2><span class="num">10</span> Known gaps</h2>
+  <ul>
+    <li><strong>No webhook signature verification on the Jira endpoint.</strong> GitHub's webhook checks <code>X-Hub-Signature-256</code>; Jira Cloud webhooks have no equivalent built-in HMAC, so anyone who can reach the endpoint can forge a "moved to To Do" event. Acceptable for local/internal use; a public deployment should put this behind a shared secret in the URL or an API gateway.</li>
+    <li><strong>Squads and autopilot scheduling are not implemented.</strong> The domain model only supports <code>AssigneeType.SQUAD</code> as an enum value — there's no squad entity, leader role, or cron-driven autopilot. Everything here is one issue, one agent, one run.</li>
+    <li><strong>One-shot execution, no tool use.</strong> The agent calls the Messages API exactly once and cannot read the repository, run commands, or ask a follow-up question — it reports what it <em>would</em> do, it doesn't act on real systems. Turning this into a real coding agent means replacing <code>ClaudeAgentExecutionService</code>'s single completion with an actual tool loop (file access, a sandboxed shell, or the GitHub connector as a tool).</li>
+    <li><strong>Redelivery guard is a status check, not a dedupe ledger.</strong> It's enough to stop double-starting a run from Jira's own retries, but a second, unrelated webhook source racing the same issue wouldn't be caught by this logic alone.</li>
+  </ul>
+
+  <footer>Design document for <code>workflow-management</code> (commit <code>48faa8d</code>) — a from-scratch Java/TypeScript implementation; it does not reuse or copy Multica source.</footer>
+
+</div>
